@@ -11,17 +11,31 @@ let 屏蔽爬虫UA = ['netcraft'];
 function routeByHosts(host) {
 	// 定义路由表
 	const routes = {
-		// 生产环境
-		"quay": "quay.io",
-		"gcr": "gcr.io",
-		"k8s-gcr": "k8s.gcr.io",
-		"k8s": "registry.k8s.io",
-		"ghcr": "ghcr.io",
-		"cloudsmith": "docker.cloudsmith.io",
-		"nvcr": "nvcr.io",
+		// // 生产环境
+		// "quay": "quay.io",
+		// "gcr": "gcr.io",
+		// "k8s-gcr": "k8s.gcr.io",
+		// "k8s": "registry.k8s.io",
+		// "ghcr": "ghcr.io",
+		// "cloudsmith": "docker.cloudsmith.io",
+		// "nvcr": "nvcr.io",
 
+		// // 测试环境
+		// "test": "registry-1.docker.io",
+		// 生产环境
+		"quay": "https://quay.io",
+		"gcr": "https://gcr.io",
+		"k8s-gcr": "https://k8s.gcr.io",
+		"k8s": "https://registry.k8s.io",
+		"ghcr": "https://ghcr.io",
+		"cloudsmith": "https://docker.cloudsmith.io",
+		
+		// 默认路由到 Docker Hub
+		"registry": dockerHub,
+		"docker": dockerHub,
+		
 		// 测试环境
-		"test": "registry-1.docker.io",
+		"test": dockerHub,
 	};
 
 	if (host in routes) return [routes[host], false];
