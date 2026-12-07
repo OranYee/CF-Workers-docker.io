@@ -1,0 +1,26 @@
+name = "cf-workers-docker"
+main = "_worker.js"
+compatibility_date = "2026-03-26"
+
+[observability]
+enabled = true
+
+[observability.traces]
+enabled = true
+
+routes = [
+  { pattern = "registry.orangene.cn", custom_domain = true },
+  { pattern = "quay.orangene.cn", custom_domain = true },
+  { pattern = "k8s.orangene.cn", custom_domain = true },
+  { pattern = "gcr.orangene.cn", custom_domain = true },
+  { pattern = "ghcr.orangene.cn", custom_domain = true },
+  { pattern = "k8s-gcr.orangene.cn", custom_domain = true },
+  { pattern = "cloudsmith.orangene.cn", custom_domain = true },
+  { pattern = "nvcr.orangene.cn", custom_domain = true },
+]
+
+# 可选环境变量：
+# [vars]
+# URL302 = "https://example.com"
+# URL = "nginx"
+# UA = "netcraft"

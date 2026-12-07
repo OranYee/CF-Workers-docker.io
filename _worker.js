@@ -1,11 +1,11 @@
 // _worker.js
 
-// Docker镜像仓库主机地址
-let hub_host = 'registry-1.docker.io';
+// Docker镜像仓库默认主机地址
+const DEFAULT_HUB_HOST = 'registry-1.docker.io';
 // Docker认证服务器地址
 const auth_url = 'https://auth.docker.io';
 
-let 屏蔽爬虫UA = ['netcraft'];
+const DEFAULT_BLOCKED_UA = ['netcraft'];
 
 // 根据主机名选择对应的上游地址
 function routeByHosts(host) {
@@ -25,7 +25,7 @@ function routeByHosts(host) {
 	};
 
 	if (host in routes) return [routes[host], false];
-	else return [hub_host, true];
+	else return [DEFAULT_HUB_HOST, true];
 }
 
 /** @type {RequestInit} */
@@ -418,7 +418,7 @@ export default {
 		let url = new URL(request.url); // 解析请求URL
 		const userAgentHeader = request.headers.get('User-Agent');
 		const userAgent = userAgentHeader ? userAgentHeader.toLowerCase() : "null";
-		if (env.UA) 屏蔽爬虫UA = 屏蔽爬虫UA.concat(await ADD(env.UA));
+		const 屏蔽爬虫UA = env.UA ? DEFAULT_BLOCKED_UA.concat(await ADD(env.UA)) : DEFAULT_BLOCKED_UA;
 		const workers_url = `https://${url.hostname}`;
 
 		// 获取请求参数中的 ns
@@ -426,11 +426,12 @@ export default {
 		const hostname = url.searchParams.get('hubhost') || url.hostname;
 		const hostTop = hostname.split('.')[0]; // 获取主机名的第一部分
 
+		let hub_host = DEFAULT_HUB_HOST;
 		let checkHost; // 在这里定义 checkHost 变量
 		// 如果存在 ns 参数，优先使用它来确定 hub_host
 		if (ns) {
 			if (ns === 'docker.io') {
-				hub_host = 'registry-1.docker.io'; // 设置上游地址为 registry-1.docker.io
+				hub_host = DEFAULT_HUB_HOST; // 设置上游地址为 registry-1.docker.io
 			} else {
 				hub_host = ns; // 直接使用 ns 作为 hub_host
 			}
@@ -518,14 +519,16 @@ export default {
 			console.log(`modified_url: ${url.pathname}`);
 		}
 
-		// 新增：/v2/、/manifests/、/blobs/、/tags/ 先获取token再请求
+		// 新增：仅对 Docker Hub 匿名请求 /v2/、/manifests/、/blobs/、/tags/ 先获取token再请求，避免影响其他镜像仓库认证
 		if (
+			hub_host === DEFAULT_HUB_HOST &&
+			!request.headers.has("Authorization") &&
 			url.pathname.startsWith('/v2/') &&
 			(
 				url.pathname.includes('/manifests/') ||
 				url.pathname.includes('/blobs/') ||
-				url.pathname.includes('/tags/')
-				|| url.pathname.endsWith('/tags/list')
+				url.pathname.includes('/tags/') ||
+				url.pathname.endsWith('/tags/list')
 			)
 		) {
 			// 提取镜像名
