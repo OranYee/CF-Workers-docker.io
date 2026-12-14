@@ -19,7 +19,12 @@ routes = [
   { pattern = "nvcr.orangene.cn", custom_domain = true },
 ]
 
-# 可选环境变量：
+# 推荐在 Cloudflare 控制台 (Workers -> Settings -> Variables and Secrets) 中配置以下 Encrypted Secrets，避免 429 限流：
+# - DOCKER_USER : 你的 Docker Hub 用户名
+# - DOCKER_PASS : 你的 Docker Hub 只读 Access Token (PAT，Read-only public repo)
+# - PROXY_TOKEN : 自定义代理口令（需与 containerd hosts.toml 里的 X-Proxy-Token 一致，防止被他人盗刷额度）
+#
+# 可选普通环境变量：
 # [vars]
 # URL302 = "https://example.com"
 # URL = "nginx"

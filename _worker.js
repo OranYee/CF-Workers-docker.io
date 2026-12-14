@@ -28,6 +28,34 @@ function routeByHosts(host) {
 	else return [DEFAULT_HUB_HOST, true];
 }
 
+// 常量时间字符串比较，避免时序侧信道
+function safeEqual(a, b) {
+	if (typeof a !== 'string' || typeof b !== 'string') return false;
+	const aBytes = new TextEncoder().encode(a);
+	const bBytes = new TextEncoder().encode(b);
+	if (aBytes.length !== bBytes.length) return false;
+	let diff = 0;
+	for (let i = 0; i < aBytes.length; i++) {
+		diff |= aBytes[i] ^ bBytes[i];
+	}
+	return diff === 0;
+}
+
+// 获取用于访问 auth.docker.io 的 Basic Auth 头
+// 若设置了 env.PROXY_TOKEN，则必须携带匹配的 X-Proxy-Token 请求头才启用账号配额，防止被盗刷
+function getDockerBasicAuth(request, env) {
+	if (!env.DOCKER_USER || !env.DOCKER_PASS) return null;
+	if (env.PROXY_TOKEN) {
+		const clientToken = request.headers.get('X-Proxy-Token');
+		if (!safeEqual(clientToken, env.PROXY_TOKEN)) return null;
+	}
+	const raw = `${env.DOCKER_USER}:${env.DOCKER_PASS}`;
+	const bytes = new TextEncoder().encode(raw);
+	let binary = '';
+	for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+	return `Basic ${btoa(binary)}`;
+}
+
 /** @type {RequestInit} */
 const PREFLIGHT_INIT = {
 	// 预检请求配置
@@ -495,21 +523,49 @@ export default {
 			console.log(`handle_url: ${url}`);
 		}
 
-		// 处理token请求
+		// 处理token请求（透传客户端 Authorization，或在鉴权通过时注入 Docker Hub 账号凭据）
 		if (url.pathname.includes('/token')) {
-			let token_parameter = {
-				headers: {
-					'Host': 'auth.docker.io',
-					'User-Agent': getReqHeader("User-Agent"),
-					'Accept': getReqHeader("Accept"),
-					'Accept-Language': getReqHeader("Accept-Language"),
-					'Accept-Encoding': getReqHeader("Accept-Encoding"),
-					'Connection': 'keep-alive',
-					'Cache-Control': 'max-age=0'
+			let tokenHeaders = {
+				'Host': 'auth.docker.io',
+				'User-Agent': getReqHeader("User-Agent"),
+				'Accept': getReqHeader("Accept"),
+				'Accept-Language': getReqHeader("Accept-Language"),
+				'Accept-Encoding': getReqHeader("Accept-Encoding"),
+				'Connection': 'keep-alive',
+				'Cache-Control': 'max-age=0'
+			};
+			if (request.headers.has("Authorization")) {
+				tokenHeaders['Authorization'] = getReqHeader("Authorization");
+			} else {
+				const dockerBasicAuth = getDockerBasicAuth(request, env);
+				if (dockerBasicAuth) {
+					tokenHeaders['Authorization'] = dockerBasicAuth;
 				}
+			}
+			let token_parameter = {
+				headers: tokenHeaders
 			};
 			let token_url = auth_url + url.pathname + url.search;
 			return fetch(new Request(token_url, request), token_parameter);
+		}
+
+		// 若客户端携带合法 X-Proxy-Token 且配置了 Docker Hub 凭据，直接响应 /v2/ 探测
+		// 这样 containerd/docker 会直接带 X-Proxy-Token 请求 manifests/blobs，由 Worker 透明换取认证 Token
+		const dockerBasicAuth = hub_host === DEFAULT_HUB_HOST ? getDockerBasicAuth(request, env) : null;
+		if (
+			hub_host === DEFAULT_HUB_HOST &&
+			!request.headers.has("Authorization") &&
+			dockerBasicAuth &&
+			(url.pathname === '/v2/' || url.pathname === '/v2')
+		) {
+			return new Response('{}', {
+				status: 200,
+				headers: {
+					'Content-Type': 'application/json; charset=utf-8',
+					'Docker-Distribution-Api-Version': 'registry/2.0',
+					'access-control-allow-origin': '*'
+				}
+			});
 		}
 
 		// 修改 /v2/ 请求路径
@@ -519,7 +575,7 @@ export default {
 			console.log(`modified_url: ${url.pathname}`);
 		}
 
-		// 新增：仅对 Docker Hub 匿名请求 /v2/、/manifests/、/blobs/、/tags/ 先获取token再请求，避免影响其他镜像仓库认证
+		// 新增：仅对 Docker Hub 未携带 Authorization 的 /v2/、/manifests/、/blobs/、/tags/ 先获取token再请求，避免影响其他镜像仓库认证
 		if (
 			hub_host === DEFAULT_HUB_HOST &&
 			!request.headers.has("Authorization") &&
@@ -539,55 +595,62 @@ export default {
 			}
 			if (repo) {
 				const tokenUrl = `${auth_url}/token?service=registry.docker.io&scope=repository:${repo}:pull`;
-				const tokenRes = await fetch(tokenUrl, {
-					headers: {
-						'User-Agent': getReqHeader("User-Agent"),
-						'Accept': getReqHeader("Accept"),
-						'Accept-Language': getReqHeader("Accept-Language"),
-						'Accept-Encoding': getReqHeader("Accept-Encoding"),
-						'Connection': 'keep-alive',
-						'Cache-Control': 'max-age=0'
-					}
-				});
-				const tokenData = await tokenRes.json();
-				const token = tokenData.token;
-				let parameter = {
-					headers: {
-						'Host': hub_host,
-						'User-Agent': getReqHeader("User-Agent"),
-						'Accept': getReqHeader("Accept"),
-						'Accept-Language': getReqHeader("Accept-Language"),
-						'Accept-Encoding': getReqHeader("Accept-Encoding"),
-						'Connection': 'keep-alive',
-						'Cache-Control': 'max-age=0',
-						'Authorization': `Bearer ${token}`
-					},
-					cacheTtl: 3600
+				const tokenReqHeaders = {
+					'User-Agent': getReqHeader("User-Agent") || 'docker-proxy',
+					'Accept': getReqHeader("Accept") || '*/*',
+					'Connection': 'keep-alive',
+					'Cache-Control': 'max-age=0'
 				};
-				if (request.headers.has("X-Amz-Content-Sha256")) {
-					parameter.headers['X-Amz-Content-Sha256'] = getReqHeader("X-Amz-Content-Sha256");
+				if (dockerBasicAuth) {
+					tokenReqHeaders['Authorization'] = dockerBasicAuth;
 				}
-				let original_response = await fetch(new Request(url, request), parameter);
-				let original_response_clone = original_response.clone();
-				let original_text = original_response_clone.body;
-				let response_headers = original_response.headers;
-				let new_response_headers = new Headers(response_headers);
-				let status = original_response.status;
-				if (new_response_headers.get("Www-Authenticate")) {
-					let auth = new_response_headers.get("Www-Authenticate");
-					let re = new RegExp(auth_url, 'g');
-					new_response_headers.set("Www-Authenticate", response_headers.get("Www-Authenticate").replace(re, workers_url));
+				const tokenRes = await fetch(tokenUrl, { headers: tokenReqHeaders });
+				let token = '';
+				if (tokenRes.ok) {
+					const tokenData = await tokenRes.json();
+					token = tokenData.token || tokenData.access_token || '';
+				} else {
+					console.error(`Docker auth failed: status=${tokenRes.status} authMode=${dockerBasicAuth ? 'authenticated' : 'anonymous'}`);
 				}
-				if (new_response_headers.get("Location")) {
-					const location = new_response_headers.get("Location");
-					console.info(`Found redirection location, redirecting to ${location}`);
-					return httpHandler(request, location, hub_host);
+				if (token) {
+					let parameter = {
+						headers: {
+							'Host': hub_host,
+							'User-Agent': getReqHeader("User-Agent"),
+							'Accept': getReqHeader("Accept"),
+							'Accept-Language': getReqHeader("Accept-Language"),
+							'Accept-Encoding': getReqHeader("Accept-Encoding"),
+							'Connection': 'keep-alive',
+							'Cache-Control': 'max-age=0',
+							'Authorization': `Bearer ${token}`
+						},
+						cacheTtl: 3600
+					};
+					if (request.headers.has("X-Amz-Content-Sha256")) {
+						parameter.headers['X-Amz-Content-Sha256'] = getReqHeader("X-Amz-Content-Sha256");
+					}
+					let original_response = await fetch(new Request(url, request), parameter);
+					let original_response_clone = original_response.clone();
+					let original_text = original_response_clone.body;
+					let response_headers = original_response.headers;
+					let new_response_headers = new Headers(response_headers);
+					let status = original_response.status;
+					console.log(`docker_hub_pull: authMode=${dockerBasicAuth ? 'authenticated' : 'anonymous'} status=${status} ratelimit_limit=${response_headers.get('ratelimit-limit')} ratelimit_remaining=${response_headers.get('ratelimit-remaining')}`);
+					if (new_response_headers.get("Www-Authenticate")) {
+						let re = new RegExp(auth_url, 'g');
+						new_response_headers.set("Www-Authenticate", response_headers.get("Www-Authenticate").replace(re, workers_url));
+					}
+					if (new_response_headers.get("Location")) {
+						const location = new_response_headers.get("Location");
+						console.info(`Found redirection location, redirecting to ${location}`);
+						return httpHandler(request, location, hub_host);
+					}
+					let response = new Response(original_text, {
+						status,
+						headers: new_response_headers
+					});
+					return response;
 				}
-				let response = new Response(original_text, {
-					status,
-					headers: new_response_headers
-				});
-				return response;
 			}
 		}
 
@@ -667,6 +730,7 @@ function httpHandler(req, pathname, baseHost) {
 	const reqHdrNew = new Headers(reqHdrRaw);
 
 	reqHdrNew.delete("Authorization"); // 修复s3错误
+	reqHdrNew.delete("X-Proxy-Token"); // 防止自定义代理口令泄漏到上游/CDN
 
 	const refer = reqHdrNew.get('referer');
 
